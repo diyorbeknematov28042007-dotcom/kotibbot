@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   generate-code:
-    # Faqat sarlavhasi 'create:' bilan boshlangan Issue'lar uchun ishlaydi
     if: startsWith(github.event.issue.title, 'create:')
     runs-on: ubuntu-latest
     steps:
@@ -31,36 +30,42 @@ jobs:
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          python -c "
-          import os, re, json, requests
+          # Python skriptini xavfsiz tarzda faylga yozib olamiz
+          cat << 'EOF' > generate_code.py
+          import os
+          import re
+          import json
+          import requests
+
           title = os.environ.get('ISSUE_TITLE', '')
           body = os.environ.get('ISSUE_BODY', '')
           api_key = os.environ.get('GEMINI_API_KEY', '')
 
           if not api_key:
-              print('Xatolik: GEMINI_API_KEY sozlanmagan!')
+              print("Xatolik: GEMINI_API_KEY sozlanmagan!")
               exit(1)
 
           # Sarlavhadan fayl nomini ajratib olish (Masalan: 'create: bot.py' -> 'bot.py')
           match = re.match(r'^create:\s*([\w\-\.]+)', title, re.IGNORECASE)
           if not match:
-              print('Sarlavha formati noto\'g\'ri.')
+              print("Sarlavha formati noto'g'ri. Sarlavha 'create: fayl_nomi' shaklida bo'lishi kerak.")
               exit(1)
 
           filename = match.group(1)
           
           # Gemini uchun so'rov tayyorlash
-          prompt = f'Siz professional dasturchisiz. Berilgan vazifa asosida faqat kod yozing. Koddan tashqari hech qanday izoh, tushuntirish yoki salomlashish yozmang. Faqat kod blokidan foydalaning (```). Vazifa: {body}'
+          prompt = f"Siz professional dasturchisiz. Berilgan vazifa asosida faqat kod yozing. Koddan tashqari hech qanday izoh, tushuntirish yoki salomlashish yozmang. Faqat kod blokidan foydalaning (```). Vazifa: {body}"
 
-          url = f'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}'
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
           payload = {'contents': [{'parts': [{'text': prompt}]}]}
           headers = {'Content-Type': 'application/json'}
           
-          res = requests.post(url, headers=headers, json=payload)
-          data = res.json()
-          
           try:
+              res = requests.post(url, headers=headers, json=payload)
+              res.raise_for_status()
+              data = res.json()
               raw_text = data['candidates'][0]['content']['parts'][0]['text']
+              
               # Markdown kod blokini aniqlash va ichidagi kodni ajratib olish
               code_match = re.search(r'```(?:\w+)?\n([\s\S]+?)\n```', raw_text)
               code = code_match.group(1) if code_match else raw_text
@@ -68,8 +73,42 @@ jobs:
               # Faylga yozish
               with open(filename, 'w', encoding='utf-8') as f:
                   f.write(code.strip())
-              print(f'Fayl muvaffaqiyatli yaratildi: {filename}')
+              print(f"Fayl muvaffaqiyatli yaratildi: {filename}")
           except Exception as e:
               print('Xatolik yuz berdi:', e)
-              print('API javobi:', json.dumps(data))
+              if 'data' in locals():
+                  print('API javobi:', json.dumps(data))
               exit(1)
+          EOF
+
+          # Endi yozilgan faylni ishga tushiramiz
+          python generate_code.py
+
+      - name: Commit and Push Changes
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          # Vaqtinchalik yaratilgan yordamchi python faylini git'ga qo'shmaymiz
+          rm -f generate_code.py
+          git add .
+          git commit -m "Auto-generated code by Gemini: ${{ github.event.issue.title }}"
+          git push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment and Close Issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: 'Kod muvaffaqiyatli yaratildi va repozitoriyaga yuklandi! 🎉'
+            });
+            github.rest.issues.update({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'closed'
+            });
