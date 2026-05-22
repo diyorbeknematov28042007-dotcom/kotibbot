@@ -1,0 +1,75 @@
+name: Gemini Automated Coder
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  generate-code:
+    # Faqat sarlavhasi 'create:' bilan boshlangan Issue'lar uchun ishlaydi
+    if: startsWith(github.event.issue.title, 'create:')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Generate Code using Gemini API
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          python -c "
+          import os, re, json, requests
+          title = os.environ.get('ISSUE_TITLE', '')
+          body = os.environ.get('ISSUE_BODY', '')
+          api_key = os.environ.get('GEMINI_API_KEY', '')
+
+          if not api_key:
+              print('Xatolik: GEMINI_API_KEY sozlanmagan!')
+              exit(1)
+
+          # Sarlavhadan fayl nomini ajratib olish (Masalan: 'create: bot.py' -> 'bot.py')
+          match = re.match(r'^create:\s*([\w\-\.]+)', title, re.IGNORECASE)
+          if not match:
+              print('Sarlavha formati noto\'g\'ri.')
+              exit(1)
+
+          filename = match.group(1)
+          
+          # Gemini uchun so'rov tayyorlash
+          prompt = f'Siz professional dasturchisiz. Berilgan vazifa asosida faqat kod yozing. Koddan tashqari hech qanday izoh, tushuntirish yoki salomlashish yozmang. Faqat kod blokidan foydalaning (```). Vazifa: {body}'
+
+          url = f'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}'
+          payload = {'contents': [{'parts': [{'text': prompt}]}]}
+          headers = {'Content-Type': 'application/json'}
+          
+          res = requests.post(url, headers=headers, json=payload)
+          data = res.json()
+          
+          try:
+              raw_text = data['candidates'][0]['content']['parts'][0]['text']
+              # Markdown kod blokini aniqlash va ichidagi kodni ajratib olish
+              code_match = re.search(r'```(?:\w+)?\n([\s\S]+?)\n```', raw_text)
+              code = code_match.group(1) if code_match else raw_text
+              
+              # Faylga yozish
+              with open(filename, 'w', encoding='utf-8') as f:
+                  f.write(code.strip())
+              print(f'Fayl muvaffaqiyatli yaratildi: {filename}')
+          except Exception as e:
+              print('Xatolik yuz berdi:', e)
+              print('API javobi:', json.dumps(data))
+              exit(1)
